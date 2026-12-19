@@ -3,15 +3,22 @@
 namespace Wexample\SymfonyRemoteVies\Tests\Unit;
 
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Enum\RemoteState;
+use Wexample\SymfonyRemote\Tests\Traits\TestCase\RemoteTestCaseTrait;
+use Wexample\SymfonyRemoteVies\DependencyInjection\WexampleSymfonyRemoteViesExtension;
 use Wexample\SymfonyRemoteVies\Exception\ViesException;
 use Wexample\SymfonyRemoteVies\Service\ViesClient;
 
 class ViesClientTest extends TestCase
 {
+    use RemoteTestCaseTrait;
+
     private const string URL = 'https://vies.test/rest-api';
 
     private function answer(
@@ -147,6 +154,35 @@ class ViesClientTest extends TestCase
     {
         $this->assertSame(RemoteState::Up, $this->client('{"vow": {"available": true}, "countries": []}')->checkStatus()->state);
         $this->assertSame(RemoteState::Down, $this->client('{"vow": {"available": false}, "countries": []}')->checkStatus()->state);
-        $this->assertSame(RemoteState::Unconfigured, (new ViesClient())->checkStatus()->state);
+    }
+
+    public function testItFollowsTheNormOfTheRemotes(): void
+    {
+        $build = static fn (HttpClientInterface $http): ViesClient => new ViesClient($http, self::URL, options: new ClientOptions(retries: 3, retryDelay: 30));
+
+        $this->assertRemoteIsNamed($build(new MockHttpClient([])));
+        $this->assertRemoteChecksOnce($build);
+    }
+
+    public function testAnUnreachableViesGivesNoVerdictEitherAndCarriesTheKey(): void
+    {
+        $client = new ViesClient(new MockHttpClient(new MockResponse('', ['error' => 'Connection timed out'])), self::URL);
+
+        try {
+            $client->check('IE6388047V');
+            $this->fail('No verdict: an exception.');
+        } catch (ViesException $exception) {
+            $this->assertSame(ViesClient::KEY, $exception->remoteKey);
+            $this->assertNull($exception->errorCode);
+            $this->assertStringContainsString('Connection timed out', $exception->getMessage());
+        }
+    }
+
+    public function testTheExtensionBuildsItFromTheBundlesConfiguration(): void
+    {
+        $client = $this->buildRemoteService(new WexampleSymfonyRemoteViesExtension(), ViesClient::class, ['requester' => 'FR12345678901', 'options' => ['timeout' => 15]]);
+
+        $this->assertEquals(new ClientOptions(timeout: 15), (new ReflectionProperty($client, 'options'))->getValue($client));
+        $this->assertSame('FR12345678901', (new ReflectionProperty($client, 'requester'))->getValue($client));
     }
 }

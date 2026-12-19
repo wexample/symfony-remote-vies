@@ -12,4 +12,5 @@ Nothing is required: the public VIES REST API is the default (`wexample_symfony_
 # config/packages/wexample_symfony_remote_vies.yaml
 wexample_symfony_remote_vies:
     requester: 'FR12345678901'   # your own VAT number, to get a consultation number per check
+    options: { timeout: 15 }     # php-api ClientOptions, in seconds: how long a checkout waits for a verdict
 ```

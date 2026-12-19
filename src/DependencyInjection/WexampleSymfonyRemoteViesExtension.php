@@ -4,6 +4,8 @@ namespace Wexample\SymfonyRemoteVies\DependencyInjection;
 
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Wexample\SymfonyHelpers\DependencyInjection\AbstractWexampleSymfonyExtension;
+use Wexample\SymfonyRemote\Helper\ClientOptionsConfigHelper;
+use Wexample\SymfonyRemoteVies\Service\ViesClient;
 
 class WexampleSymfonyRemoteViesExtension extends AbstractWexampleSymfonyExtension
 {
@@ -19,5 +21,8 @@ class WexampleSymfonyRemoteViesExtension extends AbstractWexampleSymfonyExtensio
             __DIR__,
             $container
         );
+
+        $container->getDefinition(ViesClient::class)
+            ->setArgument('$options', ClientOptionsConfigHelper::createDefinition($config['options']));
     }
 }

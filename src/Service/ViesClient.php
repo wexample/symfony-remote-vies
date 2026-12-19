@@ -3,13 +3,15 @@
 namespace Wexample\SymfonyRemoteVies\Service;
 
 use DateTimeImmutable;
+use RuntimeException;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
-use Symfony\Contracts\HttpClient\Exception\DecodingExceptionInterface;
-use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
+use Throwable;
+use Wexample\PhpApi\Common\ClientOptions;
 use Wexample\PhpRemote\Class\RemoteStatus;
-use Wexample\PhpRemote\Interface\RemoteInterface;
+use Wexample\SymfonyRemote\Class\AbstractHttpRemote;
 use Wexample\SymfonyRemoteVies\Class\ViesCheck;
 use Wexample\SymfonyRemoteVies\Exception\ViesException;
 
@@ -21,8 +23,10 @@ use Wexample\SymfonyRemoteVies\Exception\ViesException;
  * A verdict, valid or not, is cached for a day: a checkout asks the same question
  * at every price it computes.
  */
-class ViesClient implements RemoteInterface
+class ViesClient extends AbstractHttpRemote
 {
+    public const string KEY = 'vies';
+
     public const string DEFAULT_URL = 'https://ec.europa.eu/taxation_customs/vies/rest-api';
 
     private const int CACHE_TTL = 24 * 3600;
@@ -34,16 +38,18 @@ class ViesClient implements RemoteInterface
     private const string ERROR_INVALID_INPUT = 'INVALID_INPUT';
 
     public function __construct(
-        private readonly ?HttpClientInterface $httpClient = null,
+        HttpClientInterface $httpClient,
         private readonly string $url = self::DEFAULT_URL,
         private readonly ?string $requester = null,
         private readonly ?CacheInterface $cache = null,
+        ClientOptions $options = new ClientOptions(),
     ) {
+        parent::__construct($httpClient, $options);
     }
 
     public function getKey(): string
     {
-        return 'vies';
+        return self::KEY;
     }
 
     public function getLabel(): string
@@ -51,19 +57,22 @@ class ViesClient implements RemoteInterface
         return 'VIES VAT number check';
     }
 
-    public function checkStatus(): RemoteStatus
+    protected function probe(): RemoteStatus
     {
-        if (null === $this->httpClient) {
-            return RemoteStatus::unconfigured('No HTTP client.');
-        }
+        return $this->request('GET', $this->endpoint('/check-status'), [], static function (ResponseInterface $response): RemoteStatus {
+            if (200 !== $response->getStatusCode()) {
+                return RemoteStatus::down('HTTP '.$response->getStatusCode());
+            }
 
-        $response = $this->httpClient->request('GET', $this->endpoint('/check-status'));
+            return ($response->toArray()['vow']['available'] ?? false) ? RemoteStatus::up() : RemoteStatus::down('VIES reports itself unavailable.');
+        });
+    }
 
-        if (200 !== $response->getStatusCode()) {
-            return RemoteStatus::down('HTTP '.$response->getStatusCode());
-        }
-
-        return ($response->toArray()['vow']['available'] ?? false) ? RemoteStatus::up() : RemoteStatus::down('VIES reports itself unavailable.');
+    protected function createException(
+        string $message,
+        ?Throwable $previous = null
+    ): RuntimeException {
+        return new ViesException($message, previous: $previous);
     }
 
     /**
@@ -76,7 +85,7 @@ class ViesClient implements RemoteInterface
         [$countryCode, $number] = self::split($vatNumber);
 
         if (null === $this->cache) {
-            return $this->request($countryCode, $number);
+            return $this->verify($countryCode, $number);
         }
 
         // Hashed, not concatenated: the number is what the visitor typed, and a
@@ -88,7 +97,7 @@ class ViesClient implements RemoteInterface
             function (ItemInterface $item) use ($countryCode, $number): ViesCheck {
                 $item->expiresAfter(self::CACHE_TTL);
 
-                return $this->request($countryCode, $number);
+                return $this->verify($countryCode, $number);
             }
         );
     }
@@ -106,41 +115,36 @@ class ViesClient implements RemoteInterface
         return [self::PREFIXES[$prefix] ?? $prefix, substr($clean, 2)];
     }
 
-    private function request(
+    /**
+     * Unreachable, or a gateway's error page instead of its JSON: no verdict
+     * either, raised as the failure of the call it is.
+     */
+    private function verify(
         string $countryCode,
         string $number
     ): ViesCheck {
-        if (null === $this->httpClient) {
-            throw new ViesException('No HTTP client to reach VIES.');
-        }
-
         $body = ['countryCode' => $countryCode, 'vatNumber' => $number];
 
         if (null !== $this->requester) {
             [$body['requesterMemberStateCode'], $body['requesterNumber']] = self::split($this->requester);
         }
 
-        $response = $this->httpClient->request('POST', $this->endpoint('/check-vat-number'), ['json' => $body]);
-
-        try {
+        return $this->request('POST', $this->endpoint('/check-vat-number'), ['json' => $body], static function (ResponseInterface $response) use ($countryCode, $number): ViesCheck {
             // VIES reports its errors under HTTP 200 as well as 400 and 500.
             $data = $response->toArray(false);
-        } catch (TransportExceptionInterface|DecodingExceptionInterface $exception) {
-            // Unreachable, or a gateway's error page instead of its JSON: no verdict either.
-            throw new ViesException('VIES could not be read: '.$exception->getMessage());
-        }
 
-        if (isset($data['valid'])) {
-            return ViesCheck::fromArray($data);
-        }
+            if (isset($data['valid'])) {
+                return ViesCheck::fromArray($data);
+            }
 
-        $error = $data['errorWrappers'][0]['error'] ?? null;
+            $error = $data['errorWrappers'][0]['error'] ?? null;
 
-        if (self::ERROR_INVALID_INPUT === $error) {
-            return new ViesCheck($countryCode, $number, false, new DateTimeImmutable());
-        }
+            if (self::ERROR_INVALID_INPUT === $error) {
+                return new ViesCheck($countryCode, $number, false, new DateTimeImmutable());
+            }
 
-        throw new ViesException(sprintf('VIES gave no verdict on %s%s (HTTP %d): %s.', $countryCode, $number, $response->getStatusCode(), $error ?? 'no error code'), $error);
+            throw new ViesException(sprintf('VIES gave no verdict on %s%s (HTTP %d): %s.', $countryCode, $number, $response->getStatusCode(), $error ?? 'no error code'), $error);
+        });
     }
 
     private function endpoint(string $path): string
