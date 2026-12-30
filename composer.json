@@ -1,7 +1,7 @@
 {
   "name": "wexample/symfony-remote-vies",
   "description": "EU VAT numbers checked against VIES, the European Commission's register, declared as a symfony-remote",
-  "version": "4.0.2",
+  "version": "4.0.3",
   "type": "library",
   "license": "MIT",
   "autoload": {
